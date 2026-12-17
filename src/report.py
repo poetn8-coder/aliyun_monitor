@@ -68,7 +68,6 @@ def split_message(message, limit=TG_MESSAGE_LIMIT):
     chunks = []
     current = ""
     for line in message.split("\n"):
-        # 单行本身也可能超过限制（例如异常堆栈或超长实例名），需要硬切分。
         while len(line) > limit:
             if current:
                 chunks.append(current)
@@ -94,7 +93,6 @@ def send_tg_report(tg_conf, message):
     for index, chunk in enumerate(chunks, 1):
         payloads = [
             {"chat_id": tg_conf['chat_id'], "text": chunk, "parse_mode": "Markdown"},
-            # Markdown 解析失败或网络抖动时，退化为纯文本再试一次，保证日报必达
             {"chat_id": tg_conf['chat_id'], "text": chunk},
         ]
         sent = False
@@ -111,8 +109,7 @@ def send_tg_report(tg_conf, message):
             logger.info("Telegram 日报发送成功 (%s/%s)", index, len(chunks))
 
 def send_bark_report(bark_conf, message):
-    """Bark 通过 GET 路径传参：内容必须 URL 编码（日报含换行/空格，不编码会导致请求直接失败），
-    且日报过长时截断以避免超出 URL 长度限制"""
+    """Bark 通过 GET 路径传参：内容必须 URL 编码，且日报过长时截断以避免超出 URL 长度限制"""
     base_url = (bark_conf.get('bark_url') or '').strip().rstrip('/')
     if not base_url:
         return
@@ -137,8 +134,8 @@ def do_common_request(client, domain, version, action, params=None, method='POST
             request.set_action_name(action)
             request.set_method(method)
             request.set_protocol_type('https')
-            request.set_connect_timeout(5000)   # 连接 5 秒内必须成功，避免黑洞 IP 卡死
-            request.set_read_timeout(15000)      # 读取 15 秒
+            request.set_connect_timeout(5000)
+            request.set_read_timeout(15000)
             if params:
                 for k, v in params.items():
                     request.add_query_param(k, v)
@@ -160,7 +157,6 @@ def currency_symbol(code, default='$'):
 
 def get_account_balance(client, bill_endpoint):
     """查询账户可用余额 (QueryAccountBalance)。返回 (金额, 货币代码)；查询失败返回 (None, None)。"""
-    # 优先使用该账号配置的账单节点，失败后尝试另一节点，兼容国内/国际站配置错误的情况
     endpoints = [bill_endpoint] + [ep for ep in BALANCE_ENDPOINTS if ep != bill_endpoint]
     for endpoint in endpoints:
         data = do_common_request(client, endpoint, '2017-12-14', 'QueryAccountBalance', retries=1)
@@ -171,7 +167,6 @@ def get_account_balance(client, bill_endpoint):
         if raw_amount is None:
             continue
         try:
-            # 金额可能带千分位逗号，如 "1,234.56"
             amount = float(str(raw_amount).replace(',', ''))
         except ValueError:
             continue
@@ -190,7 +185,7 @@ def main():
     bark_conf = config.get('bark', {})
     
     report_lines = []
-    balance_cache = {}  # 同一账号(AK)的余额只查询一次
+    balance_cache = {}
     today = datetime.datetime.now().strftime("%Y-%m-%d")
     report_lines.append(f"📊 *[阿里云多账号 - 每日财报]*")
     report_lines.append(f"📅 日期: {today}\n")
@@ -210,7 +205,6 @@ def main():
                 )
                 continue
 
-            # [名字显示修复] 优先使用备注，没有则用ID，再没有则用Unknown
             user_name = user.get('name', '').strip()
             if not user_name:
                 user_name = target_id if target_id else "Unknown_Device"
@@ -219,27 +213,25 @@ def main():
             
             # 1. CDT 流量
             traffic_data = do_common_request(AcsClient(user['ak'].strip(), user['sk'].strip(), 'cn-hangzhou'), 'cdt.aliyuncs.com', '2021-08-13', 'ListCdtInternetTraffic')
-            traffic_gb = -1  # -1 表示查询失败
+            traffic_gb = -1
             if traffic_data:
                 traffic_gb = sum(d.get('Traffic', 0) for d in traffic_data.get('TrafficDetails', [])) / (1024**3)
 
-            # 2. BSS 账单 (兼容国际站/国内站: 优先 DescribeInstanceBill，失败回退 QueryBillOverview)
+            # 2. BSS 账单
             bill_amount = -1
             bill_currency = 'USD'
 
-            # 尝试1: DescribeInstanceBill (精确到实例)
             bill_params = {
                 'BillingCycle': datetime.datetime.now().strftime("%Y-%m"),
                 'InstanceID': target_id
             }
-            bill_data = do_common_request(client, 'business.aliyuncs.com', '2017-12-14', 'DescribeInstanceBill', bill_params, retries=1)
+            bill_data = do_common_request(client, bill_endpoint, '2017-12-14', 'DescribeInstanceBill', bill_params, retries=1)
             if bill_data and bill_data.get('Success'):
                 items = bill_data.get('Data', {}).get('Items', [])
                 bill_amount = sum(float(item.get('PretaxAmount', 0)) for item in items)
                 if items:
                     bill_currency = items[0].get('Currency', 'USD')
 
-            # 尝试2: 回退到 QueryBillOverview (国际站兼容)
             if bill_amount == -1:
                 bill_params2 = {'BillingCycle': datetime.datetime.now().strftime("%Y-%m")}
                 bill_data2 = do_common_request(client, bill_endpoint, '2017-12-14', 'QueryBillOverview', bill_params2)
@@ -249,7 +241,7 @@ def main():
                     if items2:
                         bill_currency = items2[0].get('Currency', 'USD')
 
-            # 2.5 账户可用余额 (同账号多实例复用缓存，避免重复请求)
+            # 2.5 账户可用余额
             ak_key = user['ak'].strip()
             if ak_key in balance_cache:
                 balance_amount, balance_currency = balance_cache[ak_key]
@@ -257,11 +249,12 @@ def main():
                 balance_amount, balance_currency = get_account_balance(client, bill_endpoint)
                 balance_cache[ak_key] = (balance_amount, balance_currency)
 
-            # 3. ECS 状态
+            # 3. ECS 状态 —— 关键修复：使用 ECS 专用区域端点，而不是 bill_endpoint
             ecs_params = {'PageSize': 50, 'RegionId': target_region}
             if resgroup:
                 ecs_params['ResourceGroupId'] = resgroup
-            ecs_data = do_common_request(client, 'ecs.aliyuncs.com', '2014-05-26', 'DescribeInstances', ecs_params)
+            ecs_endpoint = f'ecs.{target_region}.aliyuncs.com'
+            ecs_data = do_common_request(client, ecs_endpoint, '2014-05-26', 'DescribeInstances', ecs_params)
             
             status, ip, spec = "NotFound", "N/A", "N/A"
             
@@ -269,21 +262,17 @@ def main():
                 for inst in ecs_data['Instances'].get('Instance', []):
                     if inst['InstanceId'] == target_id:
                         status = inst.get('Status', 'Unknown')
-                        # IP
                         pub = inst.get('PublicIpAddress', {}).get('IpAddress', [])
                         eip = inst.get('EipAddress', {}).get('IpAddress', "")
                         ip = eip if eip else (pub[0] if pub else "无公网IP")
-                        
-                        # Spec (0.5G 内存修复)
                         cpu = inst.get('Cpu', 0)
                         mem_mb = inst.get('Memory', 0)
                         if mem_mb > 0 and mem_mb % 1024 == 0:
                             mem_str = f"{int(mem_mb/1024)}"
                         else:
                             mem_str = f"{mem_mb/1024:.1f}"
-                        
                         spec = f"{cpu}C{mem_str}G"
-                        break 
+                        break
 
             # 4. 判定
             quota = user.get('traffic_limit', 180)
@@ -299,10 +288,8 @@ def main():
             bill_str = f"${bill_amount:.2f}" if bill_amount != -1 else "Fail"
             if bill_amount != -1 and bill_currency == 'CNY':
                 bill_str = f"¥{bill_amount:.2f}"
-                # USD 阈值换算为 CNY，汇率可通过配置项 usd_cny_rate 覆盖（默认 7.0）
                 bill_limit = bill_limit * float(user.get('usd_cny_rate', 7.0))
             elif bill_amount != -1:
-                # 覆盖货币符号（支持根据配置动态显示）
                 bill_str = f"{user.get('currency', '$')}{bill_amount:.2f}"
 
             if balance_amount is not None:
