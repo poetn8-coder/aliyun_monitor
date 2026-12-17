@@ -101,10 +101,10 @@ wget -qO- https://raw.githubusercontent.com/10000ge10000/aliyun_monitor/main/ins
 
 ```bash
 # wget
-bash <(wget -qO- https://raw.githubusercontent.com/10000ge10000/aliyun_monitor/main/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/poetn8-coder/aliyun_monitor/main/install.sh)
 
 # curl
-bash <(curl -sL https://raw.githubusercontent.com/10000ge10000/aliyun_monitor/main/install.sh)
+bash <(curl -sL https://raw.githubusercontent.com/poetn8-coder/aliyun_monitor/main/install.sh)
 ```
 
 脚本将提供丝滑的交互式配置，自动：
